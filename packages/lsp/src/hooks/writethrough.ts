@@ -3,17 +3,15 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ExtensionAPI, ExtensionContext, ToolResultEvent } from "@mariozechner/pi-coding-agent";
 import type { LspRuntimeRegistry } from "../client/registry.js";
-import type { LspDiagnostic } from "../client/runtime.js";
-
-interface LspPosition {
-	line: number;
-	character: number;
-}
-
-interface LspRange {
-	start: LspPosition;
-	end: LspPosition;
-}
+import type { DiagnosticsMode } from "./diagnostics-mode.js";
+import {
+	extractPullDiagnostics,
+	type LspDiagnostic,
+	type LspPosition,
+	type LspRange,
+	languageIdFromPath,
+	normalizeRange,
+} from "../utils/lsp-helpers.js";
 
 interface LspTextEdit {
 	range: LspRange;
@@ -37,6 +35,7 @@ export interface WriteThroughOptions {
 export function createWriteThroughHooks(
 	runtime: LspRuntimeRegistry,
 	options: WriteThroughOptions = {},
+	mode?: DiagnosticsMode,
 ): WriteThroughHooks {
 	const cwd = options.cwd ?? process.cwd();
 	const formatOnWrite = options.formatOnWrite ?? true;
@@ -49,16 +48,22 @@ export function createWriteThroughHooks(
 	return {
 		register(pi: ExtensionAPI): void {
 			pi.on("tool_result", async (event, ctx) => {
-				await maybeHandleWriteThrough(event, ctx);
+				return await maybeHandleWriteThrough(event, ctx);
 			});
 		},
 	};
 
-	async function maybeHandleWriteThrough(event: ToolResultEvent, ctx: ExtensionContext): Promise<void> {
+	async function maybeHandleWriteThrough(event: ToolResultEvent, ctx: ExtensionContext) {
 		if (event.isError) {
 			return;
 		}
 		if (event.toolName !== "write" && event.toolName !== "edit") {
+			return;
+		}
+
+		const currentMode = mode?.get() ?? "edit_write";
+
+		if (currentMode === "disabled") {
 			return;
 		}
 
@@ -69,15 +74,29 @@ export function createWriteThroughHooks(
 
 		const pathStatus = runtime.getStatusForPath(filePath);
 		if (!pathStatus || pathStatus.state !== "ready") {
-			ctx.ui.notify(
-				`LSP write-through skipped for ${filePath}: ${pathStatus ? pathStatus.reason : "no matching server"}.`,
-				"warning",
-			);
 			return;
 		}
 
 		const uri = pathToFileURL(resolve(cwd, filePath)).href;
 		const summaries: string[] = [];
+
+		try {
+			const fileContent = await fsReadFile(resolve(cwd, filePath), "utf8");
+			runtime.notify(
+				"textDocument/didOpen",
+				{
+					textDocument: {
+						uri,
+						languageId: languageIdFromPath(filePath),
+						version: Date.now(),
+						text: fileContent,
+					},
+				},
+				{ path: filePath },
+			);
+		} catch {
+			summaries.push("LSP didOpen failed");
+		}
 
 		if (formatOnWrite) {
 			try {
@@ -97,25 +116,47 @@ export function createWriteThroughHooks(
 			}
 		}
 
+		if (currentMode === "agent_end") {
+			mode?.addTouchedFile(filePath);
+			if (summaries.length > 0) {
+				ctx.ui.notify(`LSP ${filePath}: ${summaries.join("; ")}`, "info");
+			}
+			return;
+		}
+
 		if (diagnosticsOnWrite) {
+			await new Promise((resolve) => setTimeout(resolve, 2000));
+			let diagnostics = runtime.getPublishedDiagnostics(filePath);
+
 			try {
-				const diagnosticPayload = await runtime.request(
+				const results = await runtime.requestAll(
 					"textDocument/diagnostic",
-					{
-						textDocument: { uri },
-					},
-					{ path: filePath },
+					{ textDocument: { uri } },
+					{ path: filePath, timeoutMs: 8000 },
 				);
-				const diagnostics = extractDiagnostics(diagnosticPayload, runtime.getPublishedDiagnostics(filePath));
-				summaries.push(summarizeDiagnostics(diagnostics));
-			} catch {
-				const fallbackDiagnostics = runtime.getPublishedDiagnostics(filePath);
-				summaries.push(summarizeDiagnostics(fallbackDiagnostics));
+				for (const result of results) {
+					if (!result) continue;
+					const pulled = extractPullDiagnostics(result);
+					if (pulled.length > 0) {
+						diagnostics = diagnostics.concat(pulled);
+					}
+				}
+			} catch {}
+
+			const diagSummary = summarizeDiagnostics(diagnostics);
+			summaries.push(diagSummary);
+
+			if (diagnostics.length > 0) {
+				const diagText = formatDiagnosticsForToolResult(filePath, diagnostics);
+				ctx.ui.notify(`[LSP] ${diagSummary}\n${diagText}`, "warning");
+				return {
+					content: [...event.content, { type: "text" as const, text: `\n[LSP] ${diagSummary}\n${diagText}` }],
+				};
 			}
 		}
 
 		if (summaries.length > 0) {
-			ctx.ui.notify(`LSP write-through ${filePath}: ${summaries.join("; ")}`, "info");
+			ctx.ui.notify(`LSP ${filePath}: ${summaries.join("; ")}`, "info");
 		}
 	}
 }
@@ -146,33 +187,6 @@ function normalizeTextEdits(raw: unknown): LspTextEdit[] {
 		edits.push({ range, newText: edit.newText });
 	}
 	return edits;
-}
-
-function normalizeRange(raw: unknown): LspRange | undefined {
-	if (!raw || typeof raw !== "object") {
-		return undefined;
-	}
-	const record = raw as Record<string, unknown>;
-	const start = normalizePosition(record.start);
-	const end = normalizePosition(record.end);
-	if (!start || !end) {
-		return undefined;
-	}
-	return { start, end };
-}
-
-function normalizePosition(raw: unknown): LspPosition | undefined {
-	if (!raw || typeof raw !== "object") {
-		return undefined;
-	}
-	const record = raw as Record<string, unknown>;
-	if (typeof record.line !== "number" || typeof record.character !== "number") {
-		return undefined;
-	}
-	return {
-		line: record.line,
-		character: record.character,
-	};
 }
 
 async function applyFormattingEdits(filePath: string, edits: LspTextEdit[], cwd: string): Promise<number> {
@@ -252,42 +266,6 @@ function positionToOffset(lineStarts: number[], textLength: number, position: Ls
 	return Math.min(textLength, lineStart + safeChar);
 }
 
-function extractDiagnostics(payload: unknown, fallback: LspDiagnostic[]): LspDiagnostic[] {
-	if (!payload || typeof payload !== "object") {
-		return fallback;
-	}
-
-	const record = payload as Record<string, unknown>;
-	if (!Array.isArray(record.items)) {
-		return fallback;
-	}
-
-	const diagnostics: LspDiagnostic[] = [];
-	for (const item of record.items) {
-		if (!item || typeof item !== "object") {
-			continue;
-		}
-		const diagnostic = item as Record<string, unknown>;
-		if (typeof diagnostic.message !== "string") {
-			continue;
-		}
-		const range = normalizeRange(diagnostic.range);
-		if (!range) {
-			continue;
-		}
-
-		diagnostics.push({
-			range,
-			message: diagnostic.message,
-			severity: typeof diagnostic.severity === "number" ? diagnostic.severity : undefined,
-			source: typeof diagnostic.source === "string" ? diagnostic.source : undefined,
-			code: typeof diagnostic.code === "string" || typeof diagnostic.code === "number" ? diagnostic.code : undefined,
-		});
-	}
-
-	return diagnostics.length > 0 ? diagnostics : fallback;
-}
-
 function summarizeDiagnostics(diagnostics: LspDiagnostic[]): string {
 	if (diagnostics.length === 0) {
 		return "no diagnostics";
@@ -322,4 +300,24 @@ function toErrorMessage(error: unknown): string {
 		return error.message;
 	}
 	return String(error);
+}
+
+const SEVERITY_LABELS: Record<number, string> = {
+	1: "Error",
+	2: "Warning",
+	3: "Information",
+	4: "Hint",
+};
+
+function formatDiagnosticsForToolResult(filePath: string, diagnostics: LspDiagnostic[]): string {
+	const lines = [`File: ${filePath}`, `Found ${diagnostics.length} issue(s):`];
+	for (const diag of diagnostics) {
+		const severity = SEVERITY_LABELS[diag.severity ?? 1] ?? "Issue";
+		const loc = `L${diag.range.start.line + 1}:C${diag.range.start.character}`;
+		const source = diag.source ? ` [${diag.source}]` : "";
+		const code = diag.code !== undefined ? ` (${diag.code})` : "";
+		lines.push(`  ${severity}${source}${code}: ${loc} - ${diag.message}`);
+	}
+	lines.push("Consider fixing these issues before proceeding.");
+	return lines.join("\n");
 }
