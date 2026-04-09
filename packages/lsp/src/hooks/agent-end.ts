@@ -3,13 +3,18 @@ import { pathToFileURL } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
 import type { LspRuntimeRegistry } from "../client/registry.js";
 import type { DiagnosticsMode } from "./diagnostics-mode.js";
+import type { FileTracker } from "../client/file-tracker.js";
 import { extractPullDiagnostics, languageIdFromPath } from "../utils/lsp-helpers.js";
 
 export interface AgentEndHook {
 	register(pi: ExtensionAPI): void;
 }
 
-export function createAgentEndHook(runtime: LspRuntimeRegistry, mode: DiagnosticsMode): AgentEndHook {
+export function createAgentEndHook(
+	runtime: LspRuntimeRegistry,
+	mode: DiagnosticsMode,
+	fileTracker?: FileTracker,
+): AgentEndHook {
 	return {
 		register(pi: ExtensionAPI): void {
 			pi.on("agent_end", async (event, ctx) => {
@@ -42,6 +47,13 @@ export function createAgentEndHook(runtime: LspRuntimeRegistry, mode: Diagnostic
 	async function runDiagnosticsForFile(filePath: string, ctx: ExtensionContext): Promise<void> {
 		const cwd = ctx.cwd ?? process.cwd();
 		const uri = pathToFileURL(resolve(cwd, filePath)).href;
+
+		if (fileTracker) {
+			fileTracker.open(filePath, (evictedFile) => {
+				const evictedUri = pathToFileURL(resolve(cwd, evictedFile)).href;
+				runtime.notify("textDocument/didClose", { textDocument: { uri: evictedUri } }, { path: evictedFile });
+			});
+		}
 
 		runtime.notify(
 			"textDocument/didOpen",

@@ -1,3 +1,5 @@
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import type { ExtensionAPI, ExtensionCommandContext } from "@mariozechner/pi-coding-agent";
 import { createLspRuntimeRegistry } from "./client/registry.js";
 import { createLspConfigResolver } from "./config/resolver.js";
@@ -5,6 +7,7 @@ import { createWriteThroughHooks } from "./hooks/writethrough.js";
 import { createLspToolRouter } from "./tools/lsp-tool.js";
 import { createDiagnosticsMode, type DiagnosticsModeName } from "./hooks/diagnostics-mode.js";
 import { createAgentEndHook } from "./hooks/agent-end.js";
+import { createFileTracker } from "./client/file-tracker.js";
 
 export default function lspExtension(pi: ExtensionAPI): void {
 	const runtime = createLspRuntimeRegistry();
@@ -13,8 +16,11 @@ export default function lspExtension(pi: ExtensionAPI): void {
 		getResolvedConfig: () => configResolver.resolve(),
 	});
 	const mode = createDiagnosticsMode();
-	const writeThroughHooks = createWriteThroughHooks(runtime, {}, mode);
-	const agentEndHook = createAgentEndHook(runtime, mode);
+	const fileTracker = createFileTracker({ maxOpenFiles: 30 });
+	const writeThroughHooks = createWriteThroughHooks(runtime, {}, mode, fileTracker);
+	const agentEndHook = createAgentEndHook(runtime, mode, fileTracker);
+
+	let idleCleanupTimer: ReturnType<typeof setTimeout> | undefined;
 
 	toolRouter.register(pi);
 	writeThroughHooks.register(pi);
@@ -30,7 +36,29 @@ export default function lspExtension(pi: ExtensionAPI): void {
 	});
 
 	pi.on("session_shutdown", async () => {
+		if (idleCleanupTimer !== undefined) {
+			clearTimeout(idleCleanupTimer);
+			idleCleanupTimer = undefined;
+		}
+		fileTracker.closeAll((evictedFile) => {
+			const evictedUri = pathToFileURL(resolve(process.cwd(), evictedFile)).href;
+			runtime.notify("textDocument/didClose", { textDocument: { uri: evictedUri } }, { path: evictedFile });
+		});
 		await runtime.stop();
+	});
+
+	pi.on("agent_end", async () => {
+		if (idleCleanupTimer !== undefined) {
+			clearTimeout(idleCleanupTimer);
+		}
+		idleCleanupTimer = setTimeout(() => {
+			const idleFiles = fileTracker.getIdleFiles(60000);
+			for (const file of idleFiles) {
+				const uri = pathToFileURL(resolve(process.cwd(), file)).href;
+				runtime.notify("textDocument/didClose", { textDocument: { uri } }, { path: file });
+			}
+			fileTracker.closeAll(() => {});
+		}, 30000);
 	});
 
 	pi.registerCommand("lsp-status", {
@@ -42,6 +70,8 @@ export default function lspExtension(pi: ExtensionAPI): void {
 				`Reason: ${status.reason}`,
 				`Configured servers: ${status.configuredServers}`,
 				`Active servers: ${status.activeServers}`,
+				`Diagnostics mode: ${mode.get()}`,
+				`Open files: ${fileTracker.getOpenFiles().length}`,
 			];
 
 			if (status.servers.length > 0) {

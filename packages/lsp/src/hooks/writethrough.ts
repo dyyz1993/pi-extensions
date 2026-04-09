@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url";
 import type { ExtensionAPI, ExtensionContext, ToolResultEvent } from "@mariozechner/pi-coding-agent";
 import type { LspRuntimeRegistry } from "../client/registry.js";
 import type { DiagnosticsMode } from "./diagnostics-mode.js";
+import type { FileTracker } from "../client/file-tracker.js";
 import {
 	extractPullDiagnostics,
 	type LspDiagnostic,
@@ -36,6 +37,7 @@ export function createWriteThroughHooks(
 	runtime: LspRuntimeRegistry,
 	options: WriteThroughOptions = {},
 	mode?: DiagnosticsMode,
+	fileTracker?: FileTracker,
 ): WriteThroughHooks {
 	const cwd = options.cwd ?? process.cwd();
 	const formatOnWrite = options.formatOnWrite ?? true;
@@ -79,6 +81,13 @@ export function createWriteThroughHooks(
 
 		const uri = pathToFileURL(resolve(cwd, filePath)).href;
 		const summaries: string[] = [];
+
+		if (fileTracker) {
+			fileTracker.open(filePath, (evictedFile) => {
+				const evictedUri = pathToFileURL(resolve(cwd, evictedFile)).href;
+				runtime.notify("textDocument/didClose", { textDocument: { uri: evictedUri } }, { path: evictedFile });
+			});
+		}
 
 		try {
 			const fileContent = await fsReadFile(resolve(cwd, filePath), "utf8");
