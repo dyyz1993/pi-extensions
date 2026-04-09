@@ -1,10 +1,10 @@
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { ExtensionAPI, ExtensionContext, ToolResultEvent } from "@mariozechner/pi-coding-agent";
 import { afterEach, describe, expect, it } from "vitest";
-import type { DiagnosticsMode } from "../src/hooks/diagnostics-mode.js";
 import type { LspRuntimeRegistry } from "../src/client/registry.js";
-import type { ExtensionAPI, ToolResultEvent, ExtensionContext } from "@mariozechner/pi-coding-agent";
+import type { DiagnosticsMode } from "../src/hooks/diagnostics-mode.js";
 
 function createFakeMode(overrides: Partial<DiagnosticsMode> & { current?: string } = {}): DiagnosticsMode {
 	const { current: initialMode, ...modeOverrides } = overrides;

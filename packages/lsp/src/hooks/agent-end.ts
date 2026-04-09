@@ -1,10 +1,10 @@
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
-import type { LspRuntimeRegistry } from "../client/registry.js";
-import type { DiagnosticsMode } from "./diagnostics-mode.js";
 import type { FileTracker } from "../client/file-tracker.js";
+import type { LspRuntimeRegistry } from "../client/registry.js";
 import { extractPullDiagnostics, languageIdFromPath } from "../utils/lsp-helpers.js";
+import type { DiagnosticsMode } from "./diagnostics-mode.js";
 
 export interface AgentEndHook {
 	register(pi: ExtensionAPI): void;

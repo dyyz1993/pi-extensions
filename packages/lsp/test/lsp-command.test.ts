@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
 import type { ExtensionAPI, ExtensionCommandContext } from "@mariozechner/pi-coding-agent";
+import { describe, expect, it } from "vitest";
 import type { DiagnosticsMode, DiagnosticsModeName } from "../src/hooks/diagnostics-mode.js";
 import { createDiagnosticsMode } from "../src/hooks/diagnostics-mode.js";
 

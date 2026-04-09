@@ -3,13 +3,9 @@ import { homedir } from "node:os";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
 
-const DEFAULT_SERVER_CANDIDATES = [
-	"typescript-language-server",
-	"pyright-langserver",
-	"rust-analyzer",
-	"gopls",
-	"clangd",
-	"lua-language-server",
+const DEFAULT_SERVER_CANDIDATES: Array<string | string[]> = [
+	["typescript-language-server", "--stdio"],
+	["vscode-eslint-language-server", "--stdio"],
 ];
 
 const CONFIG_FILENAMES = ["lsp.json", "lsp.yaml", "lsp.yml"];
@@ -102,14 +98,25 @@ export function createLspConfigResolver(options: LspConfigResolverOptions = {}):
 					? config.serverCandidates
 					: DEFAULT_SERVER_CANDIDATES;
 
+			const resolvedDefaultServers: NormalizedLspServerConfig[] = [];
 			for (const candidate of candidates) {
-				const resolvedCandidate = resolveCommand([candidate], searchDirs, cwd, homeDir);
+				const candidateParts = typeof candidate === "string" ? [candidate] : candidate;
+				const resolvedCandidate = resolveCommand(candidateParts, searchDirs, cwd, homeDir);
 				if (resolvedCandidate) {
-					return {
-						serverCommand: resolvedCandidate,
-						servers: [{ name: DEFAULT_SERVER_NAME, command: resolvedCandidate }],
-					};
+					resolvedDefaultServers.push({
+						name: candidateParts[0],
+						command: resolvedCandidate,
+						fileTypes: undefined,
+						disabled: undefined,
+					});
 				}
+			}
+
+			if (resolvedDefaultServers.length > 0) {
+				return {
+					serverCommand: resolvedDefaultServers[0]?.command,
+					servers: resolvedDefaultServers,
+				};
 			}
 
 			return {

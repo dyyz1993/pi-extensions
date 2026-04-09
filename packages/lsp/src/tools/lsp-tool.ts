@@ -1,9 +1,11 @@
+import { readFile as fsReadFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
 import { type Static, Type } from "@sinclair/typebox";
 import type { LspRuntimeRegistry } from "../client/registry.js";
 import type { ResolvedLspConfig } from "../config/resolver.js";
+import { extractPullDiagnostics, languageIdFromPath } from "../utils/lsp-helpers.js";
 
 export interface LspToolRouter {
 	register(pi: ExtensionAPI): void;
@@ -98,14 +100,47 @@ async function executeAction(
 		case "diagnostics": {
 			if (params.path) {
 				const uri = toFileUri(params.path, cwd);
-				const payload = await runtime.request(
-					"textDocument/diagnostic",
-					{
-						textDocument: { uri },
-					},
-					{ path: params.path },
-				);
-				return { action: "diagnostics", payload };
+				const fullPath = resolve(cwd, params.path);
+				try {
+					const content = await fsReadFile(fullPath, "utf8");
+					runtime.notify(
+						"textDocument/didOpen",
+						{
+							textDocument: {
+								uri,
+								languageId: languageIdFromPath(params.path),
+								version: Date.now(),
+								text: content,
+							},
+						},
+						{ path: params.path },
+					);
+					await new Promise((r) => setTimeout(r, 1500));
+				} catch (openError) {
+					return { action: "diagnostics", payload: { error: String(openError), hint: "didOpen failed" } };
+				}
+
+				let diagnostics = runtime.getPublishedDiagnostics(params.path);
+
+				try {
+					const results = await runtime.requestAll(
+						"textDocument/diagnostic",
+						{ textDocument: { uri } },
+						{ path: params.path, timeoutMs: 8000 },
+					);
+					for (const result of results) {
+						if (!result) continue;
+						const pulled = extractPullDiagnostics(result);
+						if (pulled.length > 0) {
+							diagnostics = diagnostics.concat(pulled);
+						}
+					}
+				} catch {}
+
+				return {
+					action: "diagnostics",
+					payload: diagnostics.length > 0 ? diagnostics : { uri, hint: "no diagnostics" },
+				};
 			}
 			return { action: "diagnostics", payload: runtime.getPublishedDiagnostics() };
 		}

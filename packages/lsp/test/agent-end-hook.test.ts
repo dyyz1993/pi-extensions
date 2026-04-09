@@ -1,7 +1,7 @@
-import { describe, expect, it } from "vitest";
-import type { DiagnosticsMode } from "../src/hooks/diagnostics-mode.js";
-import type { LspRuntimeRegistry } from "../src/client/registry.js";
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
+import { describe, expect, it } from "vitest";
+import type { LspRuntimeRegistry } from "../src/client/registry.js";
+import type { DiagnosticsMode } from "../src/hooks/diagnostics-mode.js";
 
 function createFakeMode(overrides: Partial<DiagnosticsMode> & { current?: string } = {}): DiagnosticsMode {
 	const { current: initialMode, ...modeOverrides } = overrides;

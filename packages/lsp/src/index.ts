@@ -1,13 +1,13 @@
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ExtensionAPI, ExtensionCommandContext } from "@mariozechner/pi-coding-agent";
+import { createFileTracker } from "./client/file-tracker.js";
 import { createLspRuntimeRegistry } from "./client/registry.js";
 import { createLspConfigResolver } from "./config/resolver.js";
+import { createAgentEndHook } from "./hooks/agent-end.js";
+import { createDiagnosticsMode, type DiagnosticsModeName } from "./hooks/diagnostics-mode.js";
 import { createWriteThroughHooks } from "./hooks/writethrough.js";
 import { createLspToolRouter } from "./tools/lsp-tool.js";
-import { createDiagnosticsMode, type DiagnosticsModeName } from "./hooks/diagnostics-mode.js";
-import { createAgentEndHook } from "./hooks/agent-end.js";
-import { createFileTracker } from "./client/file-tracker.js";
 
 export default function lspExtension(pi: ExtensionAPI): void {
 	const runtime = createLspRuntimeRegistry();

@@ -31,6 +31,8 @@ export interface LspRuntimeRegistry {
 	stop(): Promise<void>;
 	reload(config: ResolvedLspConfig): Promise<void>;
 	request(method: string, params: unknown, options?: LspRuntimeRegistryRequestOptions): Promise<unknown>;
+	requestAll(method: string, params: unknown, options?: LspRuntimeRegistryRequestOptions): Promise<unknown[]>;
+	notify(method: string, params: unknown, options?: LspRuntimeRegistryRequestOptions): void;
 	getPublishedDiagnostics(filePath?: string): LspDiagnostic[];
 	getStatus(): LspRuntimeRegistryStatus;
 	getStatusForPath(filePath: string): ReturnType<LspClientRuntime["getStatus"]> | undefined;
@@ -99,10 +101,67 @@ export function createLspRuntimeRegistry(options: LspRuntimeRegistryOptions = {}
 			return entry.runtime.request(method, params, options.timeoutMs);
 		},
 
+		notify(method: string, params: unknown, options: LspRuntimeRegistryRequestOptions = {}): void {
+			const allEntries = [...entries.values()];
+			const targets = options.path
+				? allEntries.filter((entry) => {
+						const extension = extname(options.path!).toLowerCase();
+						const fileName = basename(options.path!).toLowerCase();
+						return (
+							!entry.server.fileTypes ||
+							entry.server.fileTypes.length === 0 ||
+							serverMatchesFile(entry.server, extension, fileName)
+						);
+					})
+				: allEntries;
+			for (const entry of targets) {
+				entry.runtime.notify(method, params);
+			}
+		},
+
+		async requestAll(
+			method: string,
+			params: unknown,
+			options: LspRuntimeRegistryRequestOptions = {},
+		): Promise<unknown[]> {
+			const allEntries = [...entries.values()];
+			const targets = options.path
+				? allEntries.filter((entry) => {
+						const extension = extname(options.path!).toLowerCase();
+						const fileName = basename(options.path!).toLowerCase();
+						return (
+							!entry.server.fileTypes ||
+							entry.server.fileTypes.length === 0 ||
+							serverMatchesFile(entry.server, extension, fileName)
+						);
+					})
+				: allEntries;
+			const results = await Promise.allSettled(
+				targets.map(async (entry) => {
+					const s = entry.runtime.getStatus();
+					if (s.state !== "ready") return null;
+					return entry.runtime.request(method, params, options.timeoutMs);
+				}),
+			);
+			return results.map((r) => (r.status === "fulfilled" ? r.value : null));
+		},
+
 		getPublishedDiagnostics(filePath?: string): LspDiagnostic[] {
 			if (filePath) {
-				const entry = selectEntryForPath(filePath);
-				return entry?.runtime.getPublishedDiagnostics(filePath) ?? [];
+				const extension = extname(filePath).toLowerCase();
+				const fileName = basename(filePath).toLowerCase();
+				const allEntries = [...entries.values()];
+				const matching = allEntries.filter(
+					(entry) =>
+						!entry.server.fileTypes ||
+						entry.server.fileTypes.length === 0 ||
+						serverMatchesFile(entry.server, extension, fileName),
+				);
+				const diagnostics: LspDiagnostic[] = [];
+				for (const { runtime } of matching) {
+					diagnostics.push(...runtime.getPublishedDiagnostics(filePath));
+				}
+				return diagnostics;
 			}
 
 			const diagnostics: LspDiagnostic[] = [];

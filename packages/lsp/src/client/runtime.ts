@@ -90,6 +90,7 @@ export interface LspClientRuntime {
 	stop(): Promise<void>;
 	reload(configuredCommand: string[] | undefined): Promise<void>;
 	request(method: string, params: unknown, timeoutMs?: number): Promise<unknown>;
+	notify(method: string, params: unknown): void;
 	getPublishedDiagnostics(filePath?: string): LspDiagnostic[];
 	getStatus(): LspRuntimeStatus;
 }
@@ -111,6 +112,7 @@ export function createLspClientRuntime(options: LspClientRuntimeOptions = {}): L
 	let outputBuffer = Buffer.alloc(0);
 	const pendingRequests = new Map<number, PendingRpcRequest>();
 	const diagnosticsByUri = new Map<string, LspDiagnostic[]>();
+	let serverTag = "unknown";
 
 	const status: LspRuntimeStatus = {
 		state: "inactive",
@@ -126,6 +128,7 @@ export function createLspClientRuntime(options: LspClientRuntimeOptions = {}): L
 
 	return {
 		async start(configuredCommand: string[] | undefined): Promise<void> {
+			serverTag = (configuredCommand?.[0] ?? "unknown").split("/").pop() ?? "unknown";
 			status.configuredCommand = cloneCommand(configuredCommand);
 			status.fallbackReason = undefined;
 			status.lspmuxAvailable = false;
@@ -195,6 +198,13 @@ export function createLspClientRuntime(options: LspClientRuntimeOptions = {}): L
 			return sendRequest(method, params, timeoutMs);
 		},
 
+		notify(method: string, params: unknown): void {
+			if (!currentProcess || status.state !== "ready") {
+				return;
+			}
+			sendNotification(method, params);
+		},
+
 		getPublishedDiagnostics(filePath?: string): LspDiagnostic[] {
 			if (filePath) {
 				const uri = pathToFileURL(resolve(cwd, filePath)).href;
@@ -245,7 +255,10 @@ export function createLspClientRuntime(options: LspClientRuntimeOptions = {}): L
 		status.pid = processHandle.pid;
 
 		void readStream(processHandle.stdout, (chunk) => handleRpcOutput(chunk));
-		void readStream(processHandle.stderr, () => undefined);
+		void readStream(processHandle.stderr, (chunk) => {
+			const msg = Buffer.from(chunk).toString("utf8").trim();
+			if (msg) status.reason = `${status.reason.split("|")[0].trim()} | stderr: ${msg.slice(-200)}`;
+		});
 
 		processHandle.exited.then((code) => {
 			if (processHandle !== currentProcess) {
@@ -265,7 +278,35 @@ export function createLspClientRuntime(options: LspClientRuntimeOptions = {}): L
 		await sendRequest("initialize", {
 			processId: process.pid,
 			rootUri: pathToFileURL(cwd).href,
-			capabilities: {},
+			capabilities: {
+				textDocument: {
+					publishDiagnostics: {
+						relatedInformation: true,
+						versionSupport: false,
+						tagSupport: { valueSet: [1, 2] },
+					},
+					synchronization: {
+						dynamicRegistration: false,
+						willSave: false,
+						willSaveWaitUntil: false,
+						didSave: true,
+					},
+					hover: { contentFormat: ["markdown", "plaintext"] },
+					definition: { linkSupport: true },
+					references: {},
+					documentSymbol: { hierarchicalDocumentSymbolSupport: true },
+					rename: {},
+					formatting: {},
+					diagnostic: {
+						dynamicRegistration: false,
+						relatedDocumentSupport: false,
+					},
+				},
+				workspace: {
+					symbol: {},
+					configuration: true,
+				},
+			},
 			clientInfo: {
 				name: "pi-lsp-scaffold",
 				version: "0.1.0",
@@ -367,7 +408,12 @@ export function createLspClientRuntime(options: LspClientRuntimeOptions = {}): L
 			return;
 		}
 
-		if (typeof parsed.method === "string" && parsed.method === "textDocument/publishDiagnostics") {
+		const hasMethod = typeof parsed.method === "string";
+		const hasResult = "result" in parsed;
+		const hasError = "error" in parsed;
+		const rid = normalizeRequestId(parsed.id);
+
+		if (hasMethod && parsed.method === "textDocument/publishDiagnostics") {
 			const params = (parsed.params ?? {}) as PublishDiagnosticsParams;
 			if (typeof params.uri === "string") {
 				const diagnostics = normalizeDiagnostics(params.diagnostics);
@@ -377,25 +423,104 @@ export function createLspClientRuntime(options: LspClientRuntimeOptions = {}): L
 			return;
 		}
 
-		const requestId = normalizeRequestId(parsed.id);
-		if (requestId === undefined) {
+		if (hasMethod && rid !== undefined && !hasResult && !hasError) {
+			handleIncomingRequest(rid, parsed.method, parsed.params);
 			return;
 		}
 
-		const pending = pendingRequests.get(requestId);
+		if (hasMethod && rid === undefined) {
+			return;
+		}
+
+		if (rid === undefined) {
+			return;
+		}
+
+		const pending = pendingRequests.get(rid);
 		if (!pending) {
 			return;
 		}
 
 		clearTimeout(pending.timeout);
-		pendingRequests.delete(requestId);
+		pendingRequests.delete(rid);
 
-		if (parsed.error) {
+		if (hasError) {
 			pending.reject(new Error(typeof parsed.error === "string" ? parsed.error : JSON.stringify(parsed.error)));
 			return;
 		}
 
 		pending.resolve(parsed.result);
+	}
+
+	function handleIncomingRequest(id: number, method: string, params: unknown): void {
+		let result: unknown = null;
+
+		if (method === "eslint/confirmESLintExecution") {
+			result = 4;
+		} else if (
+			method === "eslint/noLibrary" ||
+			method === "eslint/noConfig" ||
+			method === "eslint/probeFailed" ||
+			method === "eslint/openDoc"
+		) {
+			result = {};
+		} else if (method === "window/showMessageRequest") {
+			result = null;
+		} else if (method === "workspace/configuration") {
+			result = handleWorkspaceConfiguration(params);
+		} else if (method === "client/registerCapability" || method === "client/unregisterCapability") {
+			result = null;
+		} else {
+			result = null;
+		}
+
+		sendMessage({
+			jsonrpc: "2.0",
+			id,
+			result,
+		});
+	}
+
+	function handleWorkspaceConfiguration(params: unknown): unknown[] {
+		let items: unknown[];
+		if (Array.isArray(params)) {
+			items = params;
+		} else if (params && typeof params === "object" && Array.isArray((params as Record<string, unknown>).items)) {
+			items = (params as Record<string, unknown>).items as unknown[];
+		} else {
+			items = [];
+		}
+		if (items.length === 0) {
+			return [buildEslintSettings()];
+		}
+		return items.map(() => buildEslintSettings());
+	}
+
+	function buildEslintSettings(): Record<string, unknown> {
+		return {
+			validate: "on",
+			packageManager: "npm",
+			useESLintClass: false,
+			useFlatConfig: false,
+			experimental: { useFlatConfig: false },
+			codeActionOnSave: { enable: false, mode: "all" },
+			format: true,
+			quiet: false,
+			onIgnoredFiles: "off",
+			rulesCustomizations: [],
+			run: "onType",
+			problems: { shortenToSingleLine: false },
+			nodePath: "",
+			workingDirectory: { mode: "location" },
+			workspaceFolder: {
+				uri: pathToFileURL(cwd).href,
+				name: cwd.split("/").pop() ?? "workspace",
+			},
+			codeAction: {
+				disableRuleComment: { enable: true, location: "separateLine" },
+				showDocumentation: { enable: true },
+			},
+		};
 	}
 
 	async function terminateProcess(): Promise<void> {

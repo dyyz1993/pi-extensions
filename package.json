@@ -33,8 +33,6 @@
     "extensions": [
       "./packages/ast/src/index.ts",
       "./packages/commit/src/index.ts",
-      "./packages/fuzzy-match/src/index.ts",
-      "./packages/hashline-edit/src/index.ts",
       "./packages/lsp/src/index.ts",
       "./packages/mcp/src/index.ts",
       "./packages/review/src/index.ts",
