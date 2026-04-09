@@ -1,3 +1,4 @@
+import { readFile as fsReadFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
@@ -55,6 +56,11 @@ export function createAgentEndHook(
 			});
 		}
 
+		let fileContent = "";
+		try {
+			fileContent = await fsReadFile(resolve(cwd, filePath), "utf8");
+		} catch {}
+
 		runtime.notify(
 			"textDocument/didOpen",
 			{
@@ -62,7 +68,7 @@ export function createAgentEndHook(
 					uri,
 					languageId: languageIdFromPath(filePath),
 					version: Date.now(),
-					text: "",
+					text: fileContent,
 				},
 			},
 			{ path: filePath },

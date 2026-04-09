@@ -1,5 +1,9 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { createFileTracker } from "../src/client/file-tracker.js";
 import type { LspRuntimeRegistry } from "../src/client/registry.js";
 import type { DiagnosticsMode } from "../src/hooks/diagnostics-mode.js";
 
@@ -259,4 +263,62 @@ describe("agent_end hook", () => {
 		expect(diagNotification).toBeDefined();
 		expect(mode.getTouchedFiles()).toEqual([]);
 	});
+});
+
+describe("agent_end hook — FileTracker", () => {
+	let tempDir: string | undefined;
+
+	afterEach(() => {
+		if (tempDir) {
+			rmSync(tempDir, { recursive: true, force: true });
+			tempDir = undefined;
+		}
+	});
+
+	it("should evict files via FileTracker in agent_end", async () => {
+		const fileTracker = createFileTracker({ maxOpenFiles: 2 });
+		const mode = createFakeMode({ current: "agent_end" });
+		mode.addTouchedFile("a.ts");
+		mode.addTouchedFile("b.ts");
+		mode.addTouchedFile("c.ts");
+
+		const runtime = createFakeRuntime();
+		const { pi, getAgentEndHandler } = createFakePi();
+
+		const mod = await import("../src/hooks/agent-end.js");
+		const hook = mod.createAgentEndHook(runtime, mode, fileTracker);
+		hook.register(pi);
+
+		const handler = getAgentEndHandler()!;
+		const { ctx } = createFakeContext();
+		await handler({ type: "agent_end", messages: [] }, ctx);
+
+		expect(runtime.notifications.some((n) => n.method === "textDocument/didClose")).toBe(true);
+		expect(fileTracker.getOpenFiles().length).toBeLessThanOrEqual(2);
+	}, 15000);
+
+	it("should use real file content in didOpen notification", async () => {
+		tempDir = mkdtempSync(join(tmpdir(), "lsp-ae-"));
+		writeFileSync(join(tempDir, "real.ts"), "const x = 1;\n");
+
+		const mode = createFakeMode({ current: "agent_end" });
+		mode.addTouchedFile("real.ts");
+
+		const runtime = createFakeRuntime();
+		const { pi, getAgentEndHandler } = createFakePi();
+
+		const mod = await import("../src/hooks/agent-end.js");
+		const hook = mod.createAgentEndHook(runtime, mode);
+		hook.register(pi);
+
+		const handler = getAgentEndHandler()!;
+		const { ctx } = createFakeContext();
+		(ctx as any).cwd = tempDir;
+		await handler({ type: "agent_end", messages: [] }, ctx);
+
+		const didOpen = runtime.notifications.find((n) => n.method === "textDocument/didOpen");
+		expect(didOpen).toBeDefined();
+		const params = didOpen!.params as any;
+		expect(params.textDocument.text).toContain("const x = 1");
+	}, 10000);
 });

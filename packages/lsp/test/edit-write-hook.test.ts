@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext, ToolResultEvent } from "@mariozechner/pi-coding-agent";
 import { afterEach, describe, expect, it } from "vitest";
+import { createFileTracker } from "../src/client/file-tracker.js";
 import type { LspRuntimeRegistry } from "../src/client/registry.js";
 import type { DiagnosticsMode } from "../src/hooks/diagnostics-mode.js";
 
@@ -261,4 +262,112 @@ describe("edit_write hook", () => {
 
 		expect(touchedFiles).toEqual(["touched.ts"]);
 	});
+});
+
+describe("edit_write hook — FileTracker + formatOnWrite", () => {
+	let tempDir: string | undefined;
+
+	afterEach(() => {
+		if (tempDir) {
+			rmSync(tempDir, { recursive: true, force: true });
+			tempDir = undefined;
+		}
+	});
+
+	it("should evict files via FileTracker when maxOpenFiles exceeded", async () => {
+		tempDir = mkdtempSync(join(tmpdir(), "lsp-ft-"));
+		const files = ["a.ts", "b.ts", "c.ts"];
+		for (const f of files) {
+			writeFileSync(join(tempDir, f), `const ${f[0]} = 1;\n`);
+		}
+
+		const fileTracker = createFileTracker({ maxOpenFiles: 2 });
+		const mode = createFakeMode({ current: "edit_write" });
+		const runtime = createFakeRuntime();
+		const { pi, getHandler } = createFakePi();
+
+		const mod = await import("../src/hooks/writethrough.js");
+		const hooks = mod.createWriteThroughHooks(
+			runtime,
+			{ cwd: tempDir, formatOnWrite: false, diagnosticsOnWrite: false },
+			mode,
+			fileTracker,
+		);
+		hooks.register(pi);
+
+		const handler = getHandler()!;
+		const ctx = createFakeContext();
+		for (const f of files) {
+			await handler(makeToolResultEvent("write", f), ctx);
+		}
+
+		expect(runtime.notifications.some((n) => n.method === "textDocument/didClose")).toBe(true);
+		expect(fileTracker.getOpenFiles().length).toBe(2);
+	});
+
+	it("should call textDocument/formatting when formatOnWrite=true", async () => {
+		tempDir = mkdtempSync(join(tmpdir(), "lsp-fmt-"));
+		writeFileSync(join(tempDir, "fmt.ts"), "const  x  =  1;\n");
+
+		const mode = createFakeMode({ current: "edit_write" });
+		const runtime = createFakeRuntime();
+		runtime.request = async (method: string, params: unknown) => {
+			runtime.requests.push({ method, params });
+			if (method === "textDocument/formatting") {
+				return [
+					{
+						range: { start: { line: 0, character: 0 }, end: { line: 0, character: 17 } },
+						newText: "const x = 1;\n",
+					},
+				];
+			}
+			return null;
+		};
+		const { pi, getHandler } = createFakePi();
+
+		const mod = await import("../src/hooks/writethrough.js");
+		const hooks = mod.createWriteThroughHooks(
+			runtime,
+			{ cwd: tempDir, formatOnWrite: true, diagnosticsOnWrite: false },
+			mode,
+		);
+		hooks.register(pi);
+
+		const handler = getHandler()!;
+		const ctx = createFakeContext();
+		await handler(makeToolResultEvent("write", "fmt.ts"), ctx);
+
+		expect(runtime.requests.some((r) => r.method === "textDocument/formatting")).toBe(true);
+	});
+
+	it("should return content with [LSP] prefix when diagnostics found", async () => {
+		tempDir = mkdtempSync(join(tmpdir(), "lsp-diag-"));
+		writeFileSync(join(tempDir, "diag.ts"), "const x = 1;\n");
+
+		const mode = createFakeMode({ current: "edit_write" });
+		const runtime = createFakeRuntime();
+		runtime.getPublishedDiagnostics = (_filePath?: string) => [
+			{
+				message: "test error",
+				severity: 1,
+				range: { start: { line: 0, character: 0 }, end: { line: 0, character: 5 } },
+			},
+		];
+		const { pi, getHandler } = createFakePi();
+
+		const mod = await import("../src/hooks/writethrough.js");
+		const hooks = mod.createWriteThroughHooks(
+			runtime,
+			{ cwd: tempDir, formatOnWrite: false, diagnosticsOnWrite: true },
+			mode,
+		);
+		hooks.register(pi);
+
+		const handler = getHandler()!;
+		const ctx = createFakeContext();
+		const result = await handler(makeToolResultEvent("write", "diag.ts"), ctx);
+
+		expect(result).toBeDefined();
+		expect(result.content.some((c: any) => c.text?.includes("[LSP]"))).toBe(true);
+	}, 10000);
 });
