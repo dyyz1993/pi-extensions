@@ -1,8 +1,10 @@
-import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext } from "@mariozechner/pi-coding-agent";
 import { createLspRuntimeRegistry } from "./client/registry.js";
 import { createLspConfigResolver } from "./config/resolver.js";
 import { createWriteThroughHooks } from "./hooks/writethrough.js";
 import { createLspToolRouter } from "./tools/lsp-tool.js";
+import { createDiagnosticsMode, type DiagnosticsModeName } from "./hooks/diagnostics-mode.js";
+import { createAgentEndHook } from "./hooks/agent-end.js";
 
 export default function lspExtension(pi: ExtensionAPI): void {
 	const runtime = createLspRuntimeRegistry();
@@ -10,10 +12,13 @@ export default function lspExtension(pi: ExtensionAPI): void {
 	const toolRouter = createLspToolRouter(runtime, {
 		getResolvedConfig: () => configResolver.resolve(),
 	});
-	const writeThroughHooks = createWriteThroughHooks(runtime);
+	const mode = createDiagnosticsMode();
+	const writeThroughHooks = createWriteThroughHooks(runtime, {}, mode);
+	const agentEndHook = createAgentEndHook(runtime, mode);
 
 	toolRouter.register(pi);
 	writeThroughHooks.register(pi);
+	agentEndHook.register(pi);
 
 	pi.on("session_start", async (_event, ctx) => {
 		const config = configResolver.resolve();
@@ -52,6 +57,26 @@ export default function lspExtension(pi: ExtensionAPI): void {
 			}
 
 			ctx.ui.notify(lines.join("\n"), status.state === "error" ? "warning" : "info");
+		},
+	});
+
+	pi.registerCommand("lsp", {
+		description: "Switch LSP diagnostics mode (agent_end | edit_write | disabled)",
+		handler: async (args: string, ctx: ExtensionCommandContext) => {
+			const trimmed = args.trim();
+			if (!trimmed) {
+				ctx.ui.notify(`LSP diagnostics mode: ${mode.get()}`, "info");
+				return;
+			}
+
+			const validModes: DiagnosticsModeName[] = ["agent_end", "edit_write", "disabled"];
+			if (!validModes.includes(trimmed as DiagnosticsModeName)) {
+				ctx.ui.notify(`Invalid mode "${trimmed}". Valid modes: ${validModes.join(", ")}`, "warning");
+				return;
+			}
+
+			mode.set(trimmed as DiagnosticsModeName);
+			ctx.ui.notify(`LSP diagnostics mode set to: ${mode.get()}`, "info");
 		},
 	});
 }
