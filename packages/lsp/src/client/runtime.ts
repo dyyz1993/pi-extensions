@@ -423,7 +423,7 @@ export function createLspClientRuntime(options: LspClientRuntimeOptions = {}): L
 			return;
 		}
 
-		if (hasMethod && rid !== undefined && !hasResult && !hasError) {
+		if (typeof parsed.method === "string" && rid !== undefined && !hasResult && !hasError) {
 			handleIncomingRequest(rid, parsed.method, parsed.params);
 			return;
 		}

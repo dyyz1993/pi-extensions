@@ -5,6 +5,7 @@ import type { ResolvedLspConfig } from "../src/config/resolver.js";
 
 class FakeRuntime implements LspClientRuntime {
 	requests: Array<{ method: string; params: unknown; timeoutMs?: number }> = [];
+	notifications: Array<{ method: string; params: unknown }> = [];
 	status: LspRuntimeStatus = {
 		state: "inactive",
 		reason: "not started",
@@ -46,6 +47,10 @@ class FakeRuntime implements LspClientRuntime {
 	async request(method: string, params: unknown, timeoutMs?: number): Promise<unknown> {
 		this.requests.push({ method, params, timeoutMs });
 		return { method };
+	}
+
+	notify(method: string, params: unknown): void {
+		this.notifications.push({ method, params });
 	}
 
 	getPublishedDiagnostics(): [] {
