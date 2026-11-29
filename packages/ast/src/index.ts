@@ -5,6 +5,8 @@ import { registerAstSearch } from "./tools/ast-search.js";
 import { exec } from "./utils/exec.js";
 
 export default function astExtension(pi: ExtensionAPI): void {
+	// setName() only exists in the fork's extension API; upstream pi has none.
+	(pi as unknown as { setName?: (name: string) => void }).setName?.("ast");
 	// Register tools
 	registerAstSearch(pi);
 	registerAstRewrite(pi);

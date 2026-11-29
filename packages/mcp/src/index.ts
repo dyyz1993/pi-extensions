@@ -4,6 +4,8 @@ import { createMcpManager } from "./runtime/mcp-manager.js";
 import { registerMcpTools } from "./tools/mcp-tools.js";
 
 export default function mcpExtension(pi: ExtensionAPI): void {
+	// setName() only exists in the fork's extension API; upstream pi has none.
+	(pi as unknown as { setName?: (name: string) => void }).setName?.("mcp");
 	const manager = createMcpManager();
 	const bridge = registerMcpTools(pi, manager);
 

@@ -10,6 +10,8 @@ import { createWriteThroughHooks } from "./hooks/writethrough.js";
 import { createLspToolRouter } from "./tools/lsp-tool.js";
 
 export default function lspExtension(pi: ExtensionAPI): void {
+	// setName() only exists in the fork's extension API; upstream pi has none.
+	(pi as unknown as { setName?: (name: string) => void }).setName?.("lsp");
 	const runtime = createLspRuntimeRegistry();
 	const configResolver = createLspConfigResolver();
 	const toolRouter = createLspToolRouter(runtime, {

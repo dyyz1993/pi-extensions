@@ -12,6 +12,8 @@ function getSessionKey(ctx: ExtensionContext): string {
 }
 
 export default function reviewExtension(pi: ExtensionAPI): void {
+	// setName() only exists in the fork's extension API; upstream pi has none.
+	(pi as unknown as { setName?: (name: string) => void }).setName?.("review");
 	registerReviewTools(pi);
 
 	pi.registerCommand("review", {

@@ -28,6 +28,8 @@ import { formatCommitMessage, generateFallbackProposal, validateProposal } from 
 const DEFAULT_SPLIT_COMMIT_CAP = 6;
 
 export default function commitExtension(pi: ExtensionAPI): void {
+	// setName() only exists in the fork's extension API; upstream pi has none.
+	(pi as unknown as { setName?: (name: string) => void }).setName?.("commit");
 	pi.registerCommand("commit", {
 		description: "AI-powered conventional commit generation for staged changes",
 		handler: async (args, ctx) => {

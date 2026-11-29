@@ -6,6 +6,8 @@ import { registerWebSearchTool } from "./search/tool.js";
 const STATUS_COMMANDS = ["web-status", "web-access-status"] as const;
 
 export default function webAccessExtension(pi: ExtensionAPI): void {
+	// setName() only exists in the fork's extension API; upstream pi has none.
+	(pi as unknown as { setName?: (name: string) => void }).setName?.("web-search");
 	registerFetchContentTool(pi);
 	registerWebSearchTool(pi);
 
