@@ -98,7 +98,7 @@ export function createLspConfigResolver(options: LspConfigResolverOptions = {}):
 					? config.serverCandidates
 					: DEFAULT_SERVER_CANDIDATES;
 
-			const resolvedDefaultServers: NormalizedLspServerConfig[] = [];
+			const resolvedDefaultServers: ResolvedLspServerConfig[] = [];
 			for (const candidate of candidates) {
 				const candidateParts = typeof candidate === "string" ? [candidate] : candidate;
 				const resolvedCandidate = resolveCommand(candidateParts, searchDirs, cwd, homeDir);
@@ -107,7 +107,6 @@ export function createLspConfigResolver(options: LspConfigResolverOptions = {}):
 						name: candidateParts[0],
 						command: resolvedCandidate,
 						fileTypes: undefined,
-						disabled: undefined,
 					});
 				}
 			}
